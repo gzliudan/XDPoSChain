@@ -18,6 +18,7 @@ package eth
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,7 @@ import (
 	"github.com/XinFinOrg/XDPoSChain/eth/ethconfig"
 	"github.com/XinFinOrg/XDPoSChain/node"
 	"github.com/XinFinOrg/XDPoSChain/params"
+	"github.com/XinFinOrg/XDPoSChain/rpc"
 )
 
 // newSetHeadGenesis returns a genesis whose startup repair is decided by state
@@ -90,6 +92,47 @@ func TestNewRejectsNegativeLogQueryLimit(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "use 0 for unlimited") {
 		t.Fatalf("New with negative LogQueryLimit returned %v, want unlimited-usage error", err)
 	}
+}
+
+func TestGetLogsRPCEnforcesFilterLimits(t *testing.T) {
+	n, _, err := bootSetHeadNode(t, t.TempDir(), newSetHeadGenesis(), func(cfg *ethconfig.Config) {
+		cfg.LogQueryLimit = 1
+		cfg.RangeLimit = 1
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	client := n.Attach()
+	defer client.Close()
+
+	checkErr := func(err error, want string) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("eth_getLogs returned no error, want %q", want)
+		}
+		var rpcErr rpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != -32602 {
+			t.Fatalf("eth_getLogs error %v does not carry -32602", err)
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("eth_getLogs error %q does not contain %q", err.Error(), want)
+		}
+	}
+
+	var result []*types.Log
+	err = client.Call(&result, "eth_getLogs", map[string]any{
+		"fromBlock": "0x0",
+		"toBlock":   "0x0",
+		"address":   []string{"0x0000000000000000000000000000000000000001", "0x0000000000000000000000000000000000000002"},
+	})
+	checkErr(err, "exceed max addresses or topics per search position")
+
+	err = client.Call(&result, "eth_getLogs", map[string]any{
+		"fromBlock": "0x0",
+		"toBlock":   "0x2",
+	})
+	checkErr(err, "exceed maximum block range 1")
 }
 
 // TestNewResolvesSetHeadAgainstTheHeadRecordedOnDisk pins the startup ordering
