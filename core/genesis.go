@@ -214,6 +214,9 @@ func resolveChainConfigForGenesisHash(hash common.Hash, cfg *params.ChainConfig,
 			return nil, fmt.Errorf("unsupported chain config origin %d", origin)
 		}
 	}
+	if err := cfg.CheckBaseFeeBurnConfigDeclaration(); err != nil {
+		return nil, err
+	}
 	if origin == chainConfigOriginStored {
 		if cfg.ChainID == nil {
 			return nil, fmt.Errorf("stored custom chain config missing chainId for genesis %s", hash.Hex())
