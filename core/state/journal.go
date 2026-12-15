@@ -242,6 +242,10 @@ func (j *journal) accessListAddSlot(addr common.Address, slot common.Hash) {
 	})
 }
 
+func (j *journal) accessListReset(prev *accessList) {
+	j.append(accessListResetChange{prev: prev})
+}
+
 type (
 	// Changes to the account trie.
 	createObjectChange struct {
@@ -303,6 +307,9 @@ type (
 	accessListAddSlotChange struct {
 		address common.Address
 		slot    common.Hash
+	}
+	accessListResetChange struct {
+		prev *accessList
 	}
 
 	// Changes to transient storage
@@ -762,5 +769,19 @@ func (ch accessListAddSlotChange) copy() journalEntry {
 	return accessListAddSlotChange{
 		address: ch.address,
 		slot:    ch.slot,
+	}
+}
+
+func (ch accessListResetChange) revert(s *StateDB) {
+	s.accessList = ch.prev
+}
+
+func (ch accessListResetChange) dirtied() *common.Address {
+	return nil
+}
+
+func (ch accessListResetChange) copy() journalEntry {
+	return accessListResetChange{
+		prev: ch.prev.Copy(),
 	}
 }
