@@ -259,10 +259,17 @@ func (evm *EVM) SetTopFrameCode(addr common.Address, code []byte, err error) {
 	evm.topFrameCode = &topFrameCode{address: addr, code: code, err: err}
 }
 
+type invocationStateResetter interface {
+	ResetInvocationState()
+}
+
 // SetTxContext updates the EVM with a new transaction context.
 // This is not threadsafe and should only be done very cautiously.
 func (evm *EVM) SetTxContext(txCtx TxContext) {
 	evm.TxContext = txCtx
+	if resetter, ok := evm.StateDB.(invocationStateResetter); ok {
+		resetter.ResetInvocationState()
+	}
 }
 
 // Cancel cancels any running EVM operation. This may be called concurrently and
