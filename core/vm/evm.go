@@ -338,21 +338,28 @@ func (evm *EVM) Call(caller common.Address, addr common.Address, input []byte, g
 			hash common.Hash
 		)
 		if pinned != nil {
-			code, hash = evm.resolvePinnedCode(pinned.code)
+			code, hash, err = evm.resolvePinnedCode(pinned.code)
+		} else if evm.depth == 0 && evm.chainRules.IsAmsterdam {
+			code, err = evm.resolveCodeChecked(addr)
+			if err == nil && len(code) != 0 {
+				hash = evm.resolveCodeHash(addr)
+			}
 		} else {
 			code = evm.resolveCode(addr)
 			if len(code) != 0 {
 				hash = evm.resolveCodeHash(addr)
 			}
 		}
-		if len(code) == 0 {
-			ret, err = nil, nil // gas is unchanged
-		} else {
-			// The contract is a scoped environment for this execution context only.
-			contract := NewContract(caller, addr, value, gas, evm.jumpDests)
-			contract.SetCallCode(hash, code)
-			ret, err = evm.Run(contract, input, false)
-			gas = contract.Gas
+		if err == nil {
+			if len(code) == 0 {
+				ret, err = nil, nil // gas is unchanged
+			} else {
+				// The contract is a scoped environment for this execution context only.
+				contract := NewContract(caller, addr, value, gas, evm.jumpDests)
+				contract.SetCallCode(hash, code)
+				ret, err = evm.Run(contract, input, false)
+				gas = contract.Gas
+			}
 		}
 	}
 	// Calculate the remaining gas at the end of frame
@@ -692,26 +699,41 @@ func (evm *EVM) Create2(caller common.Address, code []byte, gas GasBudget, endow
 // resolvePinnedCode resolves the top-frame code from a pinned recipient code
 // selection, following a delegation designator after Prague, and returns the
 // hash matching the resolved bytes.
-func (evm *EVM) resolvePinnedCode(code []byte) ([]byte, common.Hash) {
-	code = evm.followDelegation(code)
-	return code, crypto.Keccak256Hash(code)
+func (evm *EVM) resolvePinnedCode(code []byte) ([]byte, common.Hash, error) {
+	code, err := evm.followDelegation(code, evm.StateDB.PeekCode)
+	if err != nil {
+		return nil, common.Hash{}, err
+	}
+	return code, crypto.Keccak256Hash(code), nil
+}
+
+func (evm *EVM) resolveCodeChecked(addr common.Address) ([]byte, error) {
+	code, err := evm.StateDB.PeekCode(addr)
+	if err != nil {
+		return nil, err
+	}
+	return evm.followDelegation(code, evm.StateDB.PeekCode)
 }
 
 // followDelegation follows a delegation designator after Prague.
-func (evm *EVM) followDelegation(code []byte) []byte {
+func (evm *EVM) followDelegation(code []byte, loadCode func(common.Address) ([]byte, error)) ([]byte, error) {
 	if evm.chainRules.IsPrague {
 		if target, ok := types.ParseDelegation(code); ok {
 			// Note we only follow one level of delegation.
-			return evm.StateDB.GetCode(target)
+			return loadCode(target)
 		}
 	}
-	return code
+	return code, nil
 }
 
 // resolveCode returns the code associated with the provided account. After
 // Prague, it can also resolve code pointed to by a delegation designator.
 func (evm *EVM) resolveCode(addr common.Address) []byte {
-	return evm.followDelegation(evm.StateDB.GetCode(addr))
+	code := evm.StateDB.GetCode(addr)
+	code, _ = evm.followDelegation(code, func(addr common.Address) ([]byte, error) {
+		return evm.StateDB.GetCode(addr), nil
+	})
+	return code
 }
 
 // resolveCodeHash returns the code hash associated with the provided address.

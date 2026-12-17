@@ -407,6 +407,16 @@ func (s *StateDB) GetCode(addr common.Address) []byte {
 	return nil
 }
 
+// PeekCode loads the code at addr without latching a code-loading error on
+// StateDB; an account-read error still latches through getStateObject.
+func (s *StateDB) PeekCode(addr common.Address) ([]byte, error) {
+	stateObject := s.getStateObject(addr)
+	if stateObject != nil {
+		return stateObject.peekCode()
+	}
+	return nil, nil
+}
+
 func (s *StateDB) GetCodeSize(addr common.Address) int {
 	stateObject := s.getStateObject(addr)
 	if stateObject != nil {

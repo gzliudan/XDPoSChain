@@ -241,11 +241,10 @@ func (h *Hooks) HasGasHook() bool {
 }
 
 // ScalarGas projects a gas vector to the scalar reported to V1 tracers.
-// V1 tracers historically observed one gas dimension; under Amsterdam
-// transaction-level events report Regular + State so their scalar balances
-// account for the state-gas dimension, while frame events keep reporting
-// regular gas only. Tracers that need both dimensions must register
-// OnGasChangeV2.
+// Under Amsterdam transaction-level events report Regular + State so their
+// scalar balances account for the state-gas dimension, while frame events
+// keep reporting regular gas only. Tracers that need both dimensions must
+// register OnGasChangeV2.
 func ScalarGas(g Gas, reason GasChangeReason) uint64 {
 	switch reason {
 	case GasChangeTxInitialBalance, GasChangeTxIntrinsicGas,
