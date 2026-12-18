@@ -4,7 +4,7 @@ status: accepted
 
 # Define the slot number as the block number
 
-Symbols are referenced rather than lines, which drift as the tree moves. The `IsXDC()` gate in `core.NewEVMBlockContext` is the new-xdc adaptation (plan §5.3.7 / U2-1); dev-upgrade fills the slot from `header.Number` unconditionally and has no `SlotNumber` header field.
+Symbols are referenced rather than lines, which drift as the tree moves. The `IsXDC()` gate in `core.NewEVMBlockContext` is the new-xdc adaptation (plan §5.2.7 / U2-1); dev-upgrade fills the slot from `header.Number` unconditionally and has no `SlotNumber` header field.
 
 ## Context
 
@@ -34,11 +34,11 @@ The slot number of a block is its block number. One block occupies one slot, and
 - The slot number is a `uint64`, so a block number beyond that range truncates — the same limit `NewEVMBlockContext` applies to a header number.
 - The block hash, the genesis, the two sealing hashes and the RPC header outputs are untouched, so there is nothing to validate on import and no historical block changes.
 - If XDC ever defines slots independently of block numbers, a header field becomes unavoidable. This ADR records why none exists today.
-- Amsterdam activation and gas semantics are governed by the port plan (§5.3.7): XDC configs use the baseline `enable8037` semantics, while non-XDC configs keep upstream `enable8037And8038`. This ADR fixes only the value of `SLOTNUM`.
+- Amsterdam activation and gas semantics are governed by the port plan (§5.2.7): XDC configs use the baseline `enable8037` semantics, while non-XDC configs keep upstream `enable8037And8038`. This ADR fixes only the value of `SLOTNUM`.
 
 ## Out of scope
 
-Amsterdam activation schedule and EIP-8037/EIP-8038 semantics (plan §5.3.7).
+Amsterdam activation schedule and EIP-8037/EIP-8038 semantics (plan §5.2.7).
 
 ## References
 

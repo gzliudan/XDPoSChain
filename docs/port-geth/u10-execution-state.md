@@ -1,0 +1,48 @@
+# 7.11 U10：执行、状态转换与 XDC 存储适配
+
+> 所属总纲：[docs/port-geth/plan.md](plan.md)（唯一规范源）。本文件仅记录该单元的 commit 清单、工作内容与注意事项；与总纲冲突时以总纲为准。
+
+>
+> XDCx/lending 根校验窗口与 `IsTIPXDCXMiner`/`IsTIPXDCXReceiver` gate 边界固定（mainnet `[80,370,000,80,370,900)`、Apothem `[61,290,000,66,825,000)` 的 miner-injection tail）；特殊交易不新增 EIP-2718 类型；pre-EIP-1559 BaseFee 边界必须覆盖测试；XDCx/lending 窗口与 fee/special tx 规则按 dev-upgrade；非 EVM trace 不产生假 frame。
+
+Commits（10）
+
+1. `feat(core/vm): port XDCx price helper`
+   - 工作内容：`core/vm/XDCx_price.go` 与相关 vm 测试（保留上游 precompile/BLS 测试）。
+
+2. `feat(core,core/vm,ethclient/simulated): port Prague EIP-2028 pricing and precompile sets`
+   - 工作内容：移植 `e1eb3ac4ba`、`b00b451410`、`a7d335251e`：Prague 前 non-zero calldata 68 gas、Prague 起 16 gas + EIP-7623 floor，覆盖 `IntrinsicGas`/txpool validation/simulated backend；Prague/Osaka precompile 集合、`0x0a` KZG stub、BLS12-381/P256/历史 XDCx precompile 选择（无 Cancun bucket）；Amsterdam 指令表 `enable7843`/`enable8024`/`enable8037`（`IsXDC()` 配置按基线 `enable8037`，非 XDC 配置保留上游 `enable8037And8038`，按决策 5.2.7 口径；6 个 XDC 内置测试配置采用 U2-5 命名，即 5 个 `XDC*` + 保留原名的 `TestXDPoSMockChainConfig`）；显式移植 XDCx 预编译注册与执行（`core/vm/contracts.go`：Byzantium/Istanbul 集合及 `PrecompiledContractsXDCv2` 等注册 `0x29`/`0x2a`、`activePrecompiledContracts`/`ActivePrecompiles` 的 `case rules.IsXDCxDisable` 分支、`RunPrecompiledContract` 在 `IsTIPXDCXReceiver` 下对 `*XDCxEpochPrice`/`*XDCxLastPrice` 调 `SetTradingState(evm.tradingStateDB)`）与 `core/vm/evm.go` 的 `tradingStateDB` 字段/传递；确认 0x06–0x08 bn256 预编译与签名校验向量和基线一致（XDC-01 `513114dacf` 的 bn256/cloudflare 与 secp256k1 修复；上游 cloudflare/gnark/google 并存）；移植 `eae4c6a7f4`（EIP-8246 selfdestruct burn removal）、`c2725ee4de`（tracer fork gate 清理）、`203d2e364e`（state layer 上报 selfdestruct burn）的 XDC 本地适配；移植 `99a764dbb7` 的 EIP-7843 XDC 语义（SLOTNUM=区块号、无 header 字段、RPC block-number override 同步改写、slotnum guard）；按 `1d90c54c9a`/`288dd4efa5`/`fdb4bf818c` 保留 XDC fork 映射（EIP-2028 挂 Prague、EIP-3860 挂 EIP-1559，EIP-7976/7981 只在 Amsterdam 激活）；同步移植 ethapi 的 XDCx 状态注入：`internal/ethapi/backend.go` 增加 `XDCxService() *XDCx.XDCX`/`LendingService() *XDCxlending.Lending`（`eth/api_backend.go` 实现委托 `eth.XDCX`/`eth.Lending`）、`GetEVM` 增加 `XDCxState *tradingstate.TradingStateDB` 参数并返回 `(*vm.EVM, func() error, error)`，`internal/ethapi/api.go` 的 `applyMessage`/`AccessList` 调 `b.XDCxService().GetTradingState(block, author)` 后传入 `GetEVM`，并同步 `internal/ethapi` 的 mock（`api_test.go`/`transaction_args_test.go`/`api_call_timeout_test.go`）；`core/vm/contracts_bls12381.go`（BLS12-381 precompile 实现与回归）；适配 `core/evm.go` 的 XDC `NewEVMBlockContext`：保留 `Random = keccak256(header.Number.Bytes())`、`SlotNum = header.Number.Uint64()`（XDPoS 难度非零，不能套用上游仅在 `Difficulty==0` 时设置 `Random` 的分支，且目标 `opRandom` 对 nil 会 panic），并保留 `core/vm/evm.go` `StaticCall` 的 `IsTIPXDCXCancellationFee(blockNumber)` fork 门控（该 fork 前不 touch 零值余额、不置 readOnly；fork 起按 dev-upgrade touch 且 readOnly，覆盖 fork-1/fork/fork+1 状态根回归）。
+   - 注意事项：`0x0a` 仅 Prague/Osaka 注册 always-fail stub；主网/Apothem 仍走 EIP1559 bucket；不得误带 geth 真实 KZG 或 EIP-2537 缺失；XDC 的 Cancun/Prague 不得走 geth blob/beacon/withdrawals/request 字段路径（见 §5.2.7/U6-9/U10-5），保证 Header 可选字段不写入。
+
+3. `feat(core): port XDC state transition and EIP-1559/Gas2500x fee rules`
+   - 工作内容：`core/state_transition.go`（`IsEIP1559` gating、TRC21 fee、fee owner、`TIPBaseFeeBurnBlock` owner tip-only、`TIPXDCXCancellationFee` 路由、special tx 费用规则；在 U9-1 的 big.Int 账户余额/奖励入账接口上实现：交易 `Value`/`GasPrice`/`GasFeeCap`/`GasTipCap` 可在协议 256 位边界使用 uint256 并显式受检转换，`BalanceTokenFee`、TRC21 费用容量、余额比较、gas 预扣/退款、coinbase/owner 手续费入账与 `AddBalance`/`SubBalance` 保持 big.Int，禁止对超 256 位余额截断或 `MustFromBig` panic）及测试；含 Amsterdam 门控语义：`core/gaspool.go` state-gas ledger 与 `state_transition.go` 的 `rules.IsAmsterdam` 分支（`IsXDC()` 配置用基线 `CreateGasAmsterdam`，非 XDC 配置保留上游 `CreateAccessAmsterdam`；6 个 XDC 内置测试配置采用 U2-5 命名，即 5 个 `XDC*` + 保留原名的 `TestXDPoSMockChainConfig`）、`core/evm.go` 的 EIP-7708 transfer logs（`rules.IsAmsterdam && !amount.IsZero() && sender != recipient`，`core/types/log.go` 适配）及 `TestXDPoSMockChainConfig` 等 `AmsterdamBlock=0` 配置的回归；显式移植 EIP-8037/EIP-7778/EIP-7825 XDC 适配：`c0349fab91`、`dd116a145a`、`1e8f7b1bef`、`67b74eb3c2`（2D `GasBudget`/special tx 路径/失败创建 state-gas 退款/`CostPerStateByte`/`SystemMaxSStoresPerCall`/`GasPool.Available` 双维、miner 与 RPC 默认 gas）、`c2f08d01b1`（账户创建迁移到 state-gas ledger 并保留 XDC touched-empty CREATE 规则）、`71e7dbe92b`（Amsterdam 后停止 EIP-7825 cap、`preCheck(params.Rules)`、gas estimator 溢出保护、锁定准入重校验）、`03d9c9d22e`（EIP-7778 block/receipt gas 拆分、TRC21 tokensFee 传递、`ApplySignTransaction`/`ApplyEmptyTransaction` 累计 gas、miner `Work` gas pool 快照、prefetch 区块级 gas pool、XDC epoch burn 使用 receipt gas）。
+   - 注意事项：EIP-8037/7778/7825 本地适配必须保留 special tx/TRC21 路径且不能回归 Amsterdam 门控测试。
+
+4. `feat(core): port special transaction dispatch, replay and XDCx/lending validation windows`
+   - 工作内容：`core/state_processor.go`（`ApplySigningTransaction`/`ApplyEmptyTransaction`、`IsTIPSigning` 路由、历史根校验窗口、`IsDenylist` fork 门控、`TIPXDCXBlock`/`TIPXDCXLendingBlock`/`TIPXDCXCancellationFeeBlock` 门控、miner-injection tail gate；接入 U10-6 `ValidateXDCZApplyTransaction`/`ValidateXDCXApplyTransaction` 在 `state_processor.go:229-240,341-348` 对 XDCZ/XDCX apply 交易的 minFee/balance/decimal 校验，使用 `statedb.Copy()` 且错误拒绝区块）及测试；移植 `core/state_processor_historical_bypass.go` 的 60 条历史余额旁路规则（截止块 9,147,459）并在普通执行与 `ApplyTransactionForReplay` 两处调用；移植 replay 专用 finalization、`ErrReplayTracingEVM`/`ErrReplayStateType` 守卫及块级 hook 顺序，补命中旁路、不命中 sender、截止后首块、signing/empty 路由与回放状态根一致向量；0x91/0x94 路由 ApplyEmptyTransaction 与开放 empty-tx 链 nonce 检查/递增、TIPUpgradePenalty 后按交易读取 fee owner。
+   - 注意事项：历史余额旁路与 replay 行为必须与 dev-upgrade 逐字节一致，覆盖 `840b300228` 基线行为。
+
+5. `feat(core,eth/tracers,internal/ethapi): port EIP-2935 gate, TIPSigning block hook and special tx state fixes`
+   - 工作内容：移植 `444085ddb6`、`25ddaf31c7`、`0227ca9b97`、`851bdc45db`、`c3c3d03551`、`4f8d11e11d`、`4855f19261`、`45b2e795c7`、`5430742f89`：History contract Prague gate/backfill/check、`ApplyTIPSigningHardFork` 全执行/回放路径与 hook 顺序、coinbase owner 按 tx 解析、special tx skip AddBalance、TRC21 gas fee/BlockSigner debug/RandomizeSMC preCheck 修复、pre-tip-signing merkle root、TRC21 ABI cache；另移植 `3cfcf87ff1`（#2611）：`StateDB.DeleteAddress` 删除后失效 session cache、记录 deletion mutation/destructed 状态与 journal revert 支持，补 `statedb_deleteaddress_test.go`、`eth/state_accessor_tipsigning_test.go`、`eth/tracers/api_tipsigning_activation_test.go` 回归；另移植 `68b1ea2cab`（#2809，合并 block 级预执行 hook 为 `core.ApplyBlockLevelHooks`，含 `state_processor_test.go`/`chain_makers_test.go` 与 `eth/tracers/api_parent_block_hash_test.go` 等测试适配）。
+   - 注意事项：按决策 5.3.3 不引入 executed marker；`ApplyBlockLevelHooks` 顺序与 replay/simulate/IntermediateRoots 一致；XDC 下不执行 geth 的 EIP-7685 request 收集/`RequestsHash` 写入、不加 empty withdrawals/beacon root，保持相关 Header 可选字段 nil（非 XDC 保留上游路径），补 XDC/non-XDC 块执行与 Header 字段回归。
+
+6. `feat(core): port block/token validators and XDC schedule types`
+   - 工作内容：`core/{block_validator,token_validator,xdpos_schedule,types}.go` 及测试；含 `80c48ec6ff`（#2740 `core/blockchain.go` 停止假设引擎为 XDPoS）与 `e95d78312e`（#2596 无 IPC 时 next-epoch masternode 刷新）及回归。
+
+7. `feat(eth/tracers): port non-EVM and special transaction tracing behavior`
+   - 工作内容：在 `core/tracing` 的上游 `VMContext` 补 `GasPrice *big.Int` 字段并在 `core/vm/evm.go` 的 `GetVMContext()` 显式转换填充 `GasPrice: evm.TxContext.GasPrice.ToBig()`（或 nil 安全转换；不得把 `*uint256.Int` 直接赋给 `*big.Int`），`eth/tracers/js/goja.go` 改读 `env.GasPrice`（XDC TRC21/固定价路径需执行期 gas price，与上游 `tx.EffectiveGasTip` 不同），同步 `eth/tracers/js` 测试；`eth/tracers/**` 的 non-EVM trace、tipsigning、slot number guard、native contract 差异及测试；`IntermediateRoots` 经 `core.ApplyBlockLevelHooks` 与 `core.ApplyTransactionForReplay` 回放，移植 `api_intermediate_roots_test.go`、`api_tipsigning_activation_test.go`，覆盖普通/signing/empty/TRC21/历史旁路交易、块级 finalization 对区块根校验以及基础设施错误不被截断；移植 `03d9c9d22e` 的 live tracer 生命周期（`OnBlockCommitted`、`traceMu`/`Stop` drain、batch/single-block 路径）与 receipt gas/supply tracer 统计，及 `203d2e364e` state-layer selfdestruct burn、`c2725ee4de` fork gate、`core/blockchain_livetracer_test.go` 回归；移植 `7f2bc7ee21`（#2790）`eth/tracers/api.go` 的 `finished atomic.Bool` 取消守卫，调用方取消/超时后停止 `traceTx` 并 `cancel()`，补 `api_cancellation_test.go`。
+   - 注意事项：`IntermediateRoots` 必须与区块处理状态根一致。
+
+8. `fix(core,core/rawdb): port scan storage/state hardening items`
+
+- 工作内容：启动清理 stale canonical/txlookup、sidechain 边界/nil-check、state root mismatch、missing trie node 不 canonize、placeholder tx lookup/receipts 等 A 项与测试；fresh datadir 缺 fork blocks 的 chain config 回填属已取消回填功能，不移植（缺配置报错重新同步）；`core/blocks.go` 的 `BadHashes`（仅 2 个以太坊旧坏块哈希，无 XDC 项，上游已删除）记录为不移植；sidechain children 数量上限、pruned-ancestor 循环 nil-check。
+
+9. `test(core): add state-root, history-window and XDCx/lending trie parity vectors`
+
+- 工作内容：`dev-upgrade` 状态根/历史窗口/回放与 XDCx/lending trie 根对照测试。
+- 注意事项：向量来自 dev-upgrade 固定区块/根。
+
+10. `feat(core,params): port Prague Multicall3 and Amsterdam EIP-7997 hard fork installs`
+
+- 工作内容：`params/multicall3.go`（`Multicall3Address` 与 canonical runtime code）、`core/state_processor.go` 的 `ApplyMulticall3HardFork`（Prague 激活块安装、已有 canonical code 时 no-op、已有 foreign code 时拒绝、已存在余额保留、后续 Prague 块缺失代码时自愈重装、block 0 跳过）、`core/multicall3_test.go` 与 `core/chain_makers_test.go` 的块级预执行 hook 顺序测试；并移植 `948b43ef51`（#2768）的 EIP-7997 deterministic deployment factory 块级安装 hook（Amsterdam 激活块安装、canonical no-op、foreign code 拒绝、缺失自愈重装、block 0 跳过、`eth_simulateV1` override 保护）及 `params/eip7997_test.go`、`core/eip7997_test.go`、`internal/ethapi/api_test.go` 回归。
+- 注意事项：该安装属于 dev-upgrade 的 Prague/Amsterdam 块处理语义（主网/Apothem 未激活 Prague/Amsterdam，devnet `PragueBlock=50000`）；需与 `TIPSigning` 账户清理等其他预执行 hook 保持 dev-upgrade 的执行顺序，不改变非 XDC 配置。

@@ -58,7 +58,7 @@ _See_: [consensus/XDPoS/utils/types.go](consensus/XDPoS/utils/types.go), [params
 ### Chain data
 
 **state window**:
-The recent span of a chain whose state a pruning node still holds, set by `StateHistory` in the path database (`triedb/pathdb.Config`); the upstream default is `FullImmutabilityThreshold` blocks, while the port sets XDC to full state history (`StateHistory=0`, `TrienodeHistory=0`, plan §5.4.1). `TriesInMemory` bounds the trie layers held in RAM and does not set the state-history window.
+The recent span of a chain whose state a pruning node still holds, set by `StateHistory` in the path database (`triedb/pathdb.Config`); the upstream default is `FullImmutabilityThreshold` blocks, while the port sets XDC to full state history (`StateHistory=0`, `TrienodeHistory=0`, plan §5.3.1). `TriesInMemory` bounds the trie layers held in RAM and does not set the state-history window.
 _Avoid_: pruning window, retention window
 
 **fork ancestry**:
