@@ -17,7 +17,9 @@
 package filtermaps
 
 import (
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/XinFinOrg/XDPoSChain/common"
 	"github.com/XinFinOrg/XDPoSChain/core/types"
@@ -260,5 +262,43 @@ func TestChainViewSharedRangeWhile(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("stop callback called %d times, want 1", calls)
+	}
+}
+func TestChainViewBlockIdWhileInterruptsLockWait(t *testing.T) {
+	const head = uint64(10)
+	chain := &reorgTestChain{
+		canonical: make(map[uint64]common.Hash),
+		headers:   make(map[common.Hash]*types.Header),
+	}
+	for n := uint64(0); n <= head; n++ {
+		hash := testBlockHash(0xa, n)
+		var parent common.Hash
+		if n > 0 {
+			parent = testBlockHash(0xa, n-1)
+		}
+		chain.headers[hash] = &types.Header{ParentHash: parent}
+		chain.canonical[n] = hash
+	}
+	view := NewChainView(chain, head, chain.canonical[head])
+	if view == nil {
+		t.Fatal("failed to create chain view")
+	}
+	view.lock.Lock()
+	defer view.lock.Unlock()
+	var checks atomic.Int32
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := view.BlockIdWhile(5, func() bool {
+			return checks.Add(1) > 2
+		})
+		done <- ok
+	}()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("BlockIdWhile completed while the view lock was held")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("BlockIdWhile did not stop waiting for the view lock")
 	}
 }

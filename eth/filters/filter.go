@@ -438,8 +438,22 @@ func (s *searchSession) syncMatcher() error {
 					valid.blocks = candidates.Intersection(shared)
 				}
 				if !valid.blocks.IsEmpty() {
-					valid.startHash = s.syncRange.IndexedView.BlockId(valid.blocks.First())
-					valid.endHash = s.syncRange.IndexedView.BlockId(valid.blocks.Last())
+					stop := func() bool { return s.ctx.Err() != nil }
+					var ok bool
+					valid.startHash, ok = s.syncRange.IndexedView.BlockIdWhile(valid.blocks.First(), stop)
+					if !ok {
+						if err := s.ctx.Err(); err != nil {
+							return err
+						}
+						return errors.New("block id lookup stopped")
+					}
+					valid.endHash, ok = s.syncRange.IndexedView.BlockIdWhile(valid.blocks.Last(), stop)
+					if !ok {
+						if err := s.ctx.Err(); err != nil {
+							return err
+						}
+						return errors.New("block id lookup stopped")
+					}
 				}
 				// The indexed view resolves historical heights through the
 				// canonical mappings; if the chain reorged while validating,
@@ -629,7 +643,7 @@ func (s *searchSession) indexedViewCanonical(latest *types.Header) bool {
 		return false
 	}
 	hdr, _ := s.filter.sys.backend.HeaderByNumber(s.ctx, rpc.BlockNumber(head))
-	return hdr != nil && hdr.Hash() == view.BlockId(head)
+	return hdr != nil && hdr.Hash() == view.HeadId()
 }
 
 // maxMarkerWalk bounds the parent walk headCanonical uses to prove that the head
@@ -947,7 +961,7 @@ func (f *Filter) unindexedLogs(ctx context.Context, chainView *filtermaps.ChainV
 	anchor := chainView.HeadNumber()
 	anchorPublished := func() bool {
 		headHdr, _ := f.sys.backend.HeaderByNumber(ctx, rpc.BlockNumber(anchor))
-		return headHdr != nil && headHdr.Hash() == chainView.BlockId(anchor)
+		return headHdr != nil && headHdr.Hash() == chainView.HeadId()
 	}
 	for blockNumber := begin; blockNumber <= end; blockNumber++ {
 		select {

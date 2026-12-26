@@ -18,6 +18,7 @@ package filtermaps
 
 import (
 	"sync"
+	"time"
 
 	"github.com/XinFinOrg/XDPoSChain/common"
 	"github.com/XinFinOrg/XDPoSChain/core/types"
@@ -76,6 +77,11 @@ func (cv *ChainView) HeadNumber() uint64 {
 	return cv.headNumber
 }
 
+// HeadId returns the immutable block id of the chain view head.
+func (cv *ChainView) HeadId() common.Hash {
+	return cv.headId
+}
+
 // BlockHash returns the block hash belonging to the given block number.
 // Note that the hash of the head block is not returned because ChainView might
 // represent a view where the head block is currently being created.
@@ -96,6 +102,15 @@ func (cv *ChainView) BlockId(number uint64) common.Hash {
 		panic("invalid block number")
 	}
 	return cv.blockHash(number)
+}
+
+// BlockIdWhile returns the unique block id belonging to the given block
+// number, or false if stop reported true before the lookup completed.
+func (cv *ChainView) BlockIdWhile(number uint64, stop func() bool) (common.Hash, bool) {
+	if number > cv.headNumber {
+		panic("invalid block number")
+	}
+	return cv.blockHashWhile(number, stop)
 }
 
 // Header returns the block header and hash at the given block number. The last
@@ -247,7 +262,9 @@ func (cv *ChainView) blockHashWhile(number uint64, stop func() bool) (common.Has
 		if stop != nil && stop() {
 			return common.Hash{}, false
 		}
-		cv.lock.Lock()
+		if !cv.lockWhile(stop) {
+			return common.Hash{}, false
+		}
 		if number+uint64(len(cv.hashes)) > cv.headNumber {
 			hash := cv.hashes[cv.headNumber-number]
 			cv.lock.Unlock()
@@ -262,7 +279,9 @@ func (cv *ChainView) blockHashWhile(number uint64, stop func() bool) (common.Has
 		if cv.chain.GetCanonicalHash(lastNumber) == lastHash {
 			return hash, true
 		}
-		cv.lock.Lock()
+		if !cv.lockWhile(stop) {
+			return common.Hash{}, false
+		}
 		ok, stopped := cv.extendNonCanonical(stop)
 		cv.lock.Unlock()
 		if !ok {
@@ -270,6 +289,28 @@ func (cv *ChainView) blockHashWhile(number uint64, stop func() bool) (common.Has
 				return common.Hash{}, false
 			}
 			return common.Hash{}, true
+		}
+	}
+}
+
+// lockWhile acquires the view lock unless stop reports true while waiting.
+func (cv *ChainView) lockWhile(stop func() bool) bool {
+	if stop == nil {
+		cv.lock.Lock()
+		return true
+	}
+	if cv.lock.TryLock() {
+		return true
+	}
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if stop() {
+			return false
+		}
+		<-ticker.C
+		if cv.lock.TryLock() {
+			return true
 		}
 	}
 }
