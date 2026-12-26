@@ -99,8 +99,9 @@ func TestMatcher(t *testing.T) {
 // error.
 type hookBackend struct {
 	MatcherBackend
-	beforeGetFilterMapRows func()
-	beforeGetLogByLvIndex  func()
+	beforeGetFilterMapRows  func()
+	beforeGetBlockLvPointer func()
+	beforeGetLogByLvIndex   func()
 
 	armed                  atomic.Bool
 	servedRows, servedLogs atomic.Int32 // requests started after arming and served successfully
@@ -116,6 +117,13 @@ func (b *hookBackend) GetFilterMapRows(ctx context.Context, mapIndices []uint32,
 		b.servedRows.Add(1)
 	}
 	return rows, err
+}
+
+func (b *hookBackend) GetBlockLvPointer(ctx context.Context, blockNumber uint64) (uint64, error) {
+	if b.beforeGetBlockLvPointer != nil {
+		b.beforeGetBlockLvPointer()
+	}
+	return b.MatcherBackend.GetBlockLvPointer(ctx, blockNumber)
 }
 
 func (b *hookBackend) GetLogByLvIndex(ctx context.Context, lvIndex uint64) (*types.Log, error) {
@@ -236,14 +244,70 @@ func TestMatcherCancelWhileWaitingForIndexLock(t *testing.T) {
 	case err := <-errCh:
 		t.Fatalf("Search finished without a log lookup (error: %v)", err)
 	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			ts.fm.indexLock.Unlock()
+		}
+	}
+	defer release()
 	cancel()
-	ts.fm.indexLock.Unlock()
-
 	if err := waitSearch(t, errCh); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Cancelled search returned error %v, want %v", err, context.Canceled)
 	}
+	release()
 	if logs := backend.servedLogs.Load(); logs != 0 {
 		t.Fatalf("Cancelled search looked up %d logs after the index lock was released", logs)
+	}
+}
+
+func TestMatcherCancelWhileWaitingForBlockPointer(t *testing.T) {
+	ts, mb, addresses := newMatcherTestSetup(t)
+	defer ts.close()
+	defer mb.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var (
+		backend = &hookBackend{MatcherBackend: mb}
+		once    sync.Once
+		locked  = make(chan struct{})
+		errCh   = make(chan error, 1)
+	)
+	backend.beforeGetBlockLvPointer = func() {
+		once.Do(func() {
+			// stand in for the indexer writing a batch of rendered maps
+			ts.fm.indexLock.Lock()
+			backend.armed.Store(true)
+			close(locked)
+		})
+	}
+	go func() {
+		_, err := GetPotentialMatches(ctx, backend, 0, 1000, addresses, nil)
+		errCh <- err
+	}()
+	select {
+	case <-locked:
+	case err := <-errCh:
+		t.Fatalf("Search finished without a block pointer lookup (error: %v)", err)
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			ts.fm.indexLock.Unlock()
+		}
+	}
+	defer release()
+	cancel()
+	if err := waitSearch(t, errCh); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Cancelled search returned error %v, want %v", err, context.Canceled)
+	}
+	release()
+	if rows, logs := backend.servedRows.Load(), backend.servedLogs.Load(); rows != 0 || logs != 0 {
+		t.Fatalf("Cancelled search served rows=%d logs=%d after the index lock was released", rows, logs)
 	}
 }
 
@@ -643,7 +707,7 @@ func TestMatcherCloseAfterAdmissionDropsSync(t *testing.T) {
 // TestMatcherSyncReplyBeforeNotification checks that a ready indexer can take
 // a queued sync request and deliver its reply before receiving the notification.
 func TestMatcherSyncReplyBeforeNotification(t *testing.T) {
-	view := &ChainView{headNumber: 1, hashes: []common.Hash{{0x01}}}
+	view := &ChainView{headNumber: 1, headId: common.Hash{0x01}, hashes: []common.Hash{{0x01}}}
 	f := &FilterMaps{
 		closeCh:       make(chan struct{}),
 		disabledCh:    make(chan struct{}),
@@ -691,7 +755,7 @@ type matcherSyncResult struct {
 }
 
 func newConcurrentSyncTestBackend() (*FilterMaps, *FilterMapsMatcherBackend, *ChainView) {
-	view := &ChainView{headNumber: 1, hashes: []common.Hash{{0x01}}}
+	view := &ChainView{headNumber: 1, headId: common.Hash{0x01}, hashes: []common.Hash{{0x01}}}
 	f := &FilterMaps{
 		closeCh:       make(chan struct{}),
 		disabledCh:    make(chan struct{}),
@@ -913,7 +977,7 @@ func TestMatcherInvalidatedLookupNarrowsValidBlocks(t *testing.T) {
 	fm.indexLock.Unlock()
 
 	before := mb.validBlocks
-	unverified, err := mb.logBlockUnverified(oldView, blockNumber, lvIndex)
+	unverified, err := mb.logBlockUnverified(context.Background(), oldView, blockNumber, lvIndex)
 	if err != nil {
 		t.Fatalf("logBlockUnverified error: %v", err)
 	}
@@ -1303,4 +1367,130 @@ func TestMatchAnyEmptyAlternativesRetainSingleSentinel(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestTrySyncLogIndex(t *testing.T) {
+	viewA := &ChainView{headNumber: 1, headId: common.Hash{0x01}, hashes: []common.Hash{{0x01}}}
+	viewB := &ChainView{headNumber: 2, headId: common.Hash{0x02}, hashes: []common.Hash{{0x02}, {0x01}}}
+	newFixture := func(targetView *ChainView) (*FilterMapsMatcherBackend, func()) {
+		f := &FilterMaps{
+			closeCh:           make(chan struct{}),
+			disabledCh:        make(chan struct{}),
+			waitIdleCh:        make(chan chan bool),
+			targetCh:          make(chan targetUpdate, 1),
+			blockProcessingCh: make(chan bool, 1),
+			matcherSyncCh:     make(chan *matcherSyncRequest),
+			matchers:          make(map[*FilterMapsMatcherBackend]struct{}),
+			indexedView:       viewA,
+			targetView:        targetView,
+			indexedRange: filterMapsRange{
+				initialized: true,
+				headIndexed: true,
+				blocks:      common.NewRange(uint64(0), 2),
+			},
+		}
+		mb := &FilterMapsMatcherBackend{f: f, closedCh: make(chan struct{})}
+		mb.validBlocks = common.NewRange(uint64(0), 2)
+		f.matchers[mb] = struct{}{}
+		return mb, func() { close(f.closeCh) }
+	}
+	type syncResult struct {
+		range_ SyncRange
+		ready  bool
+		err    error
+	}
+	trySync := func(mb *FilterMapsMatcherBackend, ctx context.Context) (SyncRange, bool, error) {
+		t.Helper()
+		res := make(chan syncResult, 1)
+		go func() {
+			sr, ready, err := mb.TrySyncLogIndex(ctx)
+			res <- syncResult{range_: sr, ready: ready, err: err}
+		}()
+		select {
+		case r := <-res:
+			return r.range_, r.ready, r.err
+		case <-time.After(2 * time.Second):
+			t.Fatal("TrySyncLogIndex blocked")
+			return SyncRange{}, false, nil
+		}
+	}
+
+	// A target view that has moved ahead still returns the current consistent
+	// snapshot instead of forcing a full unindexed fallback.
+	mb, stop := newFixture(viewB)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	sr, ready, err := trySync(mb, ctx)
+	if err != nil || !ready {
+		cancel()
+		stop()
+		t.Fatalf("TrySyncLogIndex with lagging target = ready %v, err %v; want ready true, nil", ready, err)
+	}
+	if sr.IndexedView != viewA || sr.IndexedBlocks != common.NewRange(uint64(0), 2) || sr.ValidBlocks != common.NewRange(uint64(0), 2) {
+		cancel()
+		stop()
+		t.Fatalf("unexpected lagging snapshot: %+v", sr)
+	}
+	cancel()
+	stop()
+
+	// A temporary range while new maps are being written still serves the
+	// committed coverage instead of falling back for the whole search.
+	mb, stop = newFixture(viewA)
+	mb.f.hasTempRange = true
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	sr, ready, err = trySync(mb, ctx)
+	if err != nil || !ready {
+		cancel()
+		stop()
+		t.Fatalf("TrySyncLogIndex with temp range = ready %v, err %v; want ready true, nil", ready, err)
+	}
+	if sr.IndexedView != viewA || sr.IndexedBlocks != common.NewRange(uint64(0), 2) {
+		cancel()
+		stop()
+		t.Fatalf("unexpected temp-range snapshot: %+v", sr)
+	}
+	cancel()
+	stop()
+
+	// While the index write lock is held, TrySyncLogIndex reports not ready
+	// instead of blocking behind the rewrite.
+	mb, stop = newFixture(viewA)
+	defer stop()
+	func() {
+		mb.f.indexLock.Lock()
+		defer mb.f.indexLock.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if _, ready, err := trySync(mb, ctx); err != nil || ready {
+			t.Fatalf("TrySyncLogIndex under write lock = ready %v, err %v; want ready false, nil", ready, err)
+		}
+	}()
+
+	// A busy matchersLock also makes TrySyncLogIndex fall back without waiting.
+	func() {
+		mb.f.matchersLock.Lock()
+		defer mb.f.matchersLock.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if _, ready, err := trySync(mb, ctx); err != nil || ready {
+			t.Fatalf("TrySyncLogIndex under matchersLock = ready %v, err %v; want ready false, nil", ready, err)
+		}
+	}()
+
+	// Once the views agree and the locks are available, TrySyncLogIndex returns
+	// the current snapshot without waiting for a chain view walk holding the
+	// view mutex.
+	func() {
+		viewA.lock.Lock()
+		defer viewA.lock.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		sr, ready, err := trySync(mb, ctx)
+		if err != nil || !ready {
+			t.Fatalf("TrySyncLogIndex after agreement = ready %v, err %v; want ready true, nil", ready, err)
+		}
+		if sr.IndexedView != viewA || sr.IndexedBlocks != common.NewRange(uint64(0), 2) || sr.ValidBlocks != common.NewRange(uint64(0), 2) {
+			t.Fatalf("unexpected snapshot: %+v", sr)
+		}
+	}()
 }

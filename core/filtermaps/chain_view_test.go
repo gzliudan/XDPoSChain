@@ -241,7 +241,7 @@ func TestChainViewSharedRangeWhile(t *testing.T) {
 				hashes[i] = testBlockHash(tag, number)
 			}
 		}
-		return &ChainView{headNumber: head, hashes: hashes}
+		return &ChainView{headNumber: head, headId: hashes[0], hashes: hashes}
 	}
 	viewA := makeView(5, 0xa)
 	viewB := makeView(5, 0xb)

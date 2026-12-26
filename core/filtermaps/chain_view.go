@@ -45,6 +45,7 @@ type ChainView struct {
 	lock       sync.Mutex
 	chain      blockchain
 	headNumber uint64
+	headId     common.Hash   // immutable block id of the view head
 	hashes     []common.Hash // block hashes cached backwards from headNumber to a canonical anchor
 }
 
@@ -60,6 +61,7 @@ func NewChainViewWithStop(chain blockchain, number uint64, hash common.Hash, sto
 	cv := &ChainView{
 		chain:      chain,
 		headNumber: number,
+		headId:     hash,
 		hashes:     []common.Hash{hash},
 	}
 	ok, stopped := cv.extendNonCanonical(stop)
@@ -174,12 +176,14 @@ func (cv *ChainView) sharedRangeWhile(cv2 *ChainView, maxNumber uint64, stop fun
 	return common.NewRange(0, sharedLen), true
 }
 
-// equalViews returns true if the two chain views are equivalent.
+// equalViews returns true if the two chain views are equivalent. It compares
+// the immutable head IDs so it does not wait for a chain view walk holding
+// the view mutex.
 func equalViews(cv1, cv2 *ChainView) bool {
 	if cv1 == nil || cv2 == nil {
 		return false
 	}
-	return cv1.headNumber == cv2.headNumber && cv1.BlockId(cv1.headNumber) == cv2.BlockId(cv2.headNumber)
+	return cv1.headNumber == cv2.headNumber && cv1.headId == cv2.headId
 }
 
 // matchViews returns true if the two chain views are equivalent up until the

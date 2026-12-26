@@ -110,16 +110,76 @@ func TestFilterMapsResumesAfterEnabledRestart(t *testing.T) {
 	}
 }
 
-// TestNewMatcherBackendWithContextHonorsCancel checks that a query waiting for
-// the index lock can stop when its context expires.
-func TestNewMatcherBackendWithContextHonorsCancel(t *testing.T) {
+// TestNewMatcherBackendWithContextDoesNotWaitForIndexLock checks that matcher
+// registration returns while a writer holds the index lock so a query can fall
+// back to an unindexed scan.
+func TestNewMatcherBackendWithContextDoesNotWaitForIndexLock(t *testing.T) {
 	f := &FilterMaps{matchers: make(map[*FilterMapsMatcherBackend]struct{})}
 	f.indexLock.Lock()
 	defer f.indexLock.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
+	type regResult struct {
+		mb  *FilterMapsMatcherBackend
+		err error
+	}
+	regCh := make(chan regResult, 1)
 	start := time.Now()
+	go func() {
+		mb, err := f.NewMatcherBackendWithContext(ctx)
+		regCh <- regResult{mb: mb, err: err}
+	}()
+	var mb *FilterMapsMatcherBackend
+	select {
+	case reg := <-regCh:
+		if reg.err != nil {
+			t.Fatalf("NewMatcherBackendWithContext error = %v", reg.err)
+		}
+		mb = reg.mb
+	case <-time.After(2 * time.Second):
+		t.Fatal("NewMatcherBackendWithContext blocked on the index lock")
+	}
+	defer mb.Close()
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("matcher registration waited %v for the index lock", elapsed)
+	}
+	if !mb.validBlocks.IsEmpty() {
+		t.Fatalf("matcher registered under the write lock has validBlocks %v, want empty", mb.validBlocks)
+	}
+	type syncResult struct {
+		ready bool
+		err   error
+	}
+	syncCh := make(chan syncResult, 1)
+	go func() {
+		_, ready, err := mb.TrySyncLogIndex(ctx)
+		syncCh <- syncResult{ready: ready, err: err}
+	}()
+	select {
+	case res := <-syncCh:
+		if res.err != nil || res.ready {
+			t.Fatalf("TrySyncLogIndex under write lock = ready %v, err %v; want ready false, nil", res.ready, res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("TrySyncLogIndex blocked on the index lock")
+	}
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if _, err := f.NewMatcherBackendWithContext(canceledCtx); err != context.Canceled {
+		t.Fatalf("NewMatcherBackendWithContext with canceled context error = %v, want %v", err, context.Canceled)
+	}
+}
+
+// TestNewMatcherBackendWithContextHonorsMatchersLockCancel checks that matcher
+// registration stops waiting for matchersLock when the context expires.
+func TestNewMatcherBackendWithContextHonorsMatchersLockCancel(t *testing.T) {
+	f := &FilterMaps{matchers: make(map[*FilterMapsMatcherBackend]struct{})}
+	f.matchersLock.Lock()
+	defer f.matchersLock.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
 	errc := make(chan error, 1)
 	go func() {
 		_, err := f.NewMatcherBackendWithContext(ctx)
@@ -131,10 +191,7 @@ func TestNewMatcherBackendWithContextHonorsCancel(t *testing.T) {
 			t.Fatalf("NewMatcherBackendWithContext error = %v, want %v", err, context.DeadlineExceeded)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("NewMatcherBackendWithContext did not return after context expiry")
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("matcher registration waited %v after context expiry", elapsed)
+		t.Fatal("NewMatcherBackendWithContext did not honor context while waiting for matchersLock")
 	}
 }
 
@@ -271,8 +328,8 @@ func TestWaitIdleReturnsOnStop(t *testing.T) {
 // TestSyncLogIndexWaitsForTargetAgreement checks that deferred sync requests
 // are not answered with the old indexed view while the target view differs.
 func TestSyncLogIndexWaitsForTargetAgreement(t *testing.T) {
-	oldView := &ChainView{headNumber: 1, hashes: []common.Hash{{0x01}}}
-	newView := &ChainView{headNumber: 1, hashes: []common.Hash{{0x02}}}
+	oldView := &ChainView{headNumber: 1, headId: common.Hash{0x01}, hashes: []common.Hash{{0x01}}}
+	newView := &ChainView{headNumber: 1, headId: common.Hash{0x02}, hashes: []common.Hash{{0x02}}}
 	f := &FilterMaps{
 		closeCh:           make(chan struct{}),
 		disabledCh:        make(chan struct{}),
@@ -323,7 +380,7 @@ func TestSyncLogIndexWaitsForTargetAgreement(t *testing.T) {
 // TestTargetHeadIndexedRequiresTargetHead checks that the indexed block range
 // must end at the target head.
 func TestTargetHeadIndexedRequiresTargetHead(t *testing.T) {
-	view := &ChainView{headNumber: 10, hashes: []common.Hash{{0x01}}}
+	view := &ChainView{headNumber: 10, headId: common.Hash{0x01}, hashes: []common.Hash{{0x01}}}
 	f := &FilterMaps{
 		targetView:  view,
 		indexedView: view,

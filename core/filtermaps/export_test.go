@@ -1349,8 +1349,8 @@ func TestExportCheckpointsRewritesReplacedBoundary(t *testing.T) {
 
 func TestWaitForNewHeadBlocksDuringBlockProcessing(t *testing.T) {
 	headHash := common.Hash{1}
-	targetView := &ChainView{headNumber: 1, hashes: []common.Hash{headHash}}
-	indexedView := &ChainView{headNumber: 1, hashes: []common.Hash{headHash}}
+	targetView := &ChainView{headNumber: 1, headId: headHash, hashes: []common.Hash{headHash}}
+	indexedView := &ChainView{headNumber: 1, headId: headHash, hashes: []common.Hash{headHash}}
 	f := &FilterMaps{
 		targetView:        targetView,
 		indexedView:       indexedView,
