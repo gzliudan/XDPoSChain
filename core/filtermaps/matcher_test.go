@@ -942,6 +942,39 @@ func TestMatcherReceiptErrorPropagatesWhenBlockValid(t *testing.T) {
 	}
 }
 
+// TestMatcherLogLookupCancelsWaitingForViewLock checks that an indexed log
+// lookup stops waiting for the chain-view lock when the request is cancelled.
+func TestMatcherLogLookupCancelsWaitingForViewLock(t *testing.T) {
+	ts, mb, _ := newMatcherTestSetup(t)
+	defer ts.close()
+	defer mb.Close()
+
+	ctx := context.Background()
+	lvIndex, err := mb.GetBlockLvPointer(ctx, 0)
+	if err != nil {
+		t.Fatalf("GetBlockLvPointer(0) error: %v", err)
+	}
+	view := ts.fm.indexedView
+	view.lock.Lock()
+	defer view.lock.Unlock()
+
+	lookupCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := mb.GetLogByLvIndex(lookupCtx, lvIndex)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("GetLogByLvIndex returned %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("GetLogByLvIndex did not return after cancellation")
+	}
+}
+
 // TestMatcherInvalidatedLookupNarrowsValidBlocks checks that an invalidated log
 // candidate is reported as unverified and excludes the affected range from the
 // matcher's valid blocks.

@@ -129,12 +129,26 @@ func (cv *ChainView) Header(number uint64, stop func() bool) (*types.Header, com
 // Receipts returns the set of receipts belonging to the block at the given
 // block number.
 func (cv *ChainView) Receipts(number uint64) types.Receipts {
-	blockHash := cv.BlockHash(number)
+	receipts, _ := cv.ReceiptsWhile(number, nil)
+	return receipts
+}
+
+// ReceiptsWhile returns the set of receipts belonging to the block at the given
+// block number. The second return value is false if stop reported true before
+// the lookup completed.
+func (cv *ChainView) ReceiptsWhile(number uint64, stop func() bool) (types.Receipts, bool) {
+	if number > cv.headNumber {
+		panic("invalid block number")
+	}
+	blockHash, ok := cv.blockHashWhile(number, stop)
+	if !ok {
+		return nil, false
+	}
 	if blockHash == (common.Hash{}) {
 		log.Error("Chain view: block hash unavailable", "number", number, "head", cv.headNumber)
-		return nil
+		return nil, true
 	}
-	return cv.chain.GetReceiptsByHash(blockHash)
+	return cv.chain.GetReceiptsByHash(blockHash), true
 }
 
 // RawReceipts returns the set of receipts belonging to the block at the given

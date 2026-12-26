@@ -18,6 +18,7 @@ package filtermaps
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -527,7 +528,7 @@ func (f *FilterMaps) getLogByLvIndex(lvIndex uint64) (*types.Log, error) {
 	if !ok || err != nil {
 		return nil, err
 	}
-	return f.getLogInBlock(f.indexedView, blockNumber, lvPointer, lvIndex)
+	return f.getLogInBlock(context.Background(), f.indexedView, blockNumber, lvPointer, lvIndex)
 }
 
 // getLogBlock returns the number of the block containing the given log value
@@ -584,8 +585,14 @@ func (f *FilterMaps) getLogBlock(lvIndex uint64) (uint64, uint64, bool, error) {
 //
 // Note that this function does not access the log index, therefore it does not
 // require the indexer read lock.
-func (f *FilterMaps) getLogInBlock(view *ChainView, blockNumber, lvPointer, lvIndex uint64) (*types.Log, error) {
-	receipts := view.Receipts(blockNumber)
+func (f *FilterMaps) getLogInBlock(ctx context.Context, view *ChainView, blockNumber, lvPointer, lvIndex uint64) (*types.Log, error) {
+	receipts, ok := view.ReceiptsWhile(blockNumber, func() bool { return ctx.Err() != nil })
+	if !ok {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("receipt lookup interrupted")
+	}
 	if receipts == nil {
 		return nil, fmt.Errorf("failed to retrieve receipts for block %d containing searched log value index %d", blockNumber, lvIndex)
 	}

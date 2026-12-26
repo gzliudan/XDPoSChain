@@ -225,7 +225,7 @@ func (fm *FilterMapsMatcherBackend) GetLogByLvIndex(ctx context.Context, lvIndex
 	}
 	// Retrieving the receipts is expensive and does not access the log index.
 	// Do it without holding the lock so that it does not delay the indexer.
-	log, err := fm.f.getLogInBlock(view, blockNumber, lvPointer, lvIndex)
+	log, err := fm.f.getLogInBlock(ctx, view, blockNumber, lvPointer, lvIndex)
 	if err == nil {
 		return log, nil
 	}
